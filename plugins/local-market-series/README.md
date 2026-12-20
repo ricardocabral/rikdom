@@ -5,11 +5,23 @@ MarketSeries 1.0 price/FX JSON file. It is free to run and requires no credentia
 or network. It can replay a user-maintained file or an existing cache; it never
 refreshes that cache. Real data licensing remains the user's responsibility.
 
-From the repository root:
+From the repository root, pass a request file to `--request`. This example
+reads the request from standard input.
 
 ```bash
 uv run rikdom enrichment --plugin local-market-series --plugins-dir plugins \
-  --request '{"contract_version":"1.0","source":{"path":"plugins/local-market-series/fixtures/sample/input.json"},"lookups":[{"series_id":"br-price","as_of":"2026-01-02T00:00:00Z","max_age_seconds":0,"retrieved_before":"2026-01-02T00:00:00Z"}]}'
+  --request /dev/stdin <<'JSON'
+{
+  "contract_version": "1.0",
+  "source": {"path": "plugins/local-market-series/fixtures/sample/input.json"},
+  "lookups": [{
+    "series_id": "br-price",
+    "as_of": "2026-01-02T00:00:00Z",
+    "max_age_seconds": 0,
+    "retrieved_before": "2026-01-02T00:00:00Z"
+  }]
+}
+JSON
 ```
 
 The synthetic sample selects value `10` at the cutoff. Omitting the cutoff

@@ -7,31 +7,52 @@ Canonical docs:
 - [Plugin architecture](../docs/explanation/plugin-architecture.md) (data flow, categories, dispatch)
 - [Query external data](../docs/how-to/query-external-data.md) (discover a connector, query data, inspect results)
 - [Author your first plugin](../docs/tutorials/first-plugin.md) (`rikdom plugin init` walkthrough)
+- [Contribute a plugin](../CONTRIBUTING.md#plugin-contributions) (choose a contract, document the plugin, and verify it)
 - [Plugin manifest reference](../docs/reference/plugin-manifest.md) and [plugin hooks reference](../docs/reference/plugin-hooks.md)
 - [Plugin compatibility & stability](../docs/explanation/plugin-compatibility.md) (semver policy and stability tiers)
 
-Plugin docs:
-- [brapi](brapi/README.md)
-- [frankfurter](frankfurter/README.md)
-- [pluggy](pluggy/README.md)
-- [local-market-series](local-market-series/README.md) — normalized file/manual price and FX enrichment, experimental API 1.2.
-- [csv-generic](csv-generic/README.md)
-- [ghostfolio_export_json](ghostfolio_export_json/README.md)
-- [ibkr_flex_xml](ibkr_flex_xml/README.md)
-- [portfolio_performance_csv](portfolio_performance_csv/README.md)
-- [wealthfolio_export_json](wealthfolio_export_json/README.md)
-- [wealthfolio_activity_csv](wealthfolio_activity_csv/README.md)
-- [charles-schwab](charles-schwab/README.md)
-- [b3-consolidado-mensal](b3-consolidado-mensal/README.md)
-- [btg_wm_conta_internacional](btg_wm_conta_internacional/README.md)
-- [btg-investment-pdf](btg-investment-pdf/README.md)
-- [fidelity](fidelity/README.md)
-- [vanguard](vanguard/README.md)
-- [normalized-statement-json](normalized-statement-json/README.md)
-- [irpf-xml](irpf-xml/README.md)
-- [quarto-portfolio-report](quarto-portfolio-report/README.md)
-- [duckdb-storage](duckdb-storage/README.md)
-- [asset-types-br-catalog](asset-types-br-catalog/README.md)
+## Plugin catalog
+
+### Statement importers (`source/input`)
+
+- [b3-consolidado-mensal](b3-consolidado-mensal/README.md) imports B3 monthly position and activity reports in Excel.
+- [btg-investment-pdf](btg-investment-pdf/README.md) imports holdings and acquisition observations from Brazilian BTG investment PDFs.
+- [btg_wm_conta_internacional](btg_wm_conta_internacional/README.md) imports holdings and activities from BTG WM international account statements.
+- [charles-schwab](charles-schwab/README.md) imports Charles Schwab CSV statements.
+- [csv-generic](csv-generic/README.md) imports holdings and activities from a generic CSV.
+- [fidelity](fidelity/README.md) imports normalized Fidelity-style CSV statements.
+- [ghostfolio_export_json](ghostfolio_export_json/README.md) imports holdings and activities from Ghostfolio JSON exports.
+- [ibkr_flex_xml](ibkr_flex_xml/README.md) imports activities from Interactive Brokers Flex XML statements.
+- [irpf-xml](irpf-xml/README.md) imports holdings from Brazilian IRPF declaration XML.
+- [normalized-statement-json](normalized-statement-json/README.md) imports already normalized Rikdom statement JSON.
+- [pluggy](pluggy/README.md) imports balances, investments, and available movements from saved MeuPluggy JSON.
+- [portfolio_performance_csv](portfolio_performance_csv/README.md) imports activities from English or German Portfolio Performance CSV exports.
+- [vanguard](vanguard/README.md) imports Vanguard CSV and OFX statements.
+- [wealthfolio_activity_csv](wealthfolio_activity_csv/README.md) imports activities from a Wealthfolio CSV export.
+- [wealthfolio_export_json](wealthfolio_export_json/README.md) imports holdings and activities from a Wealthfolio JSON export.
+
+### External queries (`external/connector`)
+
+- [brapi](brapi/README.md) queries Brazilian market data through the BrAPI REST API.
+- [frankfurter](frankfurter/README.md) queries dated exchange rates from Frankfurter.
+- [pluggy](pluggy/README.md) acquires investment and bank account data from MeuPluggy.
+
+### Local price and FX series (`enrichment`)
+
+- [local-market-series](local-market-series/README.md) reads normalized local price and FX series for historical lookups.
+
+### Asset type catalogs (`asset-type/catalog`)
+
+- [asset-types-br-catalog](asset-types-br-catalog/README.md) supplies Brazilian asset type definitions.
+- [pluggy](pluggy/README.md) supplies asset types used by the MeuPluggy importer.
+
+### Reports (`output`)
+
+- [quarto-portfolio-report](quarto-portfolio-report/README.md) renders a portfolio report with Quarto.
+
+### Storage mirrors (`state/storage`)
+
+- [duckdb-storage](duckdb-storage/README.md) mirrors canonical portfolio data into DuckDB.
 
 ## Folder Shape
 
@@ -51,8 +72,8 @@ Use tracked sample fixtures (for example `data-sample/portfolio.json` or `tests/
 ## External Connectors
 
 `external/connector` plugins expose provider operations through Experimental
-`connector_describe` and `connector_query` hooks in API `1.1`. Existing API
-`1.0` plugins remain unchanged:
+`connector_describe` and `connector_query` hooks. Connector manifests can target
+API `1.1` or `1.2`.
 
 ```bash
 uv run rikdom connector describe --plugin '<connector>' --plugins-dir plugins

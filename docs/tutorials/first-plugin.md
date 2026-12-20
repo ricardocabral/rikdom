@@ -6,8 +6,10 @@ will have a plugin that imports a CSV statement into your local portfolio.
 
 For a data-service connector instead, see [query external data](../how-to/query-external-data.md)
 and the [connector hooks](../reference/plugin-hooks.md#connector-hooks).
-The bundled scaffold generates a `source/input` importer targeting API `1.0`;
-connectors use `external/connector`, API `1.1`, and different hooks.
+The default scaffold generates a `source/input` importer targeting API `1.0`.
+Connectors use `external/connector` with API `1.1` or `1.2`. For normalized
+local price or FX series, see the
+[enrichment scaffold](../reference/enrichment.md#contract-fixtures-and-sdk).
 
 If you want background instead of a guided lesson, see
 [plugin architecture](../explanation/plugin-architecture.md). For full field
@@ -136,8 +138,15 @@ like any other portfolio data.
 
 ## Where to go next
 
-- Add a contract-test fixture so CI can verify your plugin's determinism —
-  see [plugin hooks reference](../reference/plugin-hooks.md#contract-test-fixtures).
+- Before submitting a bundled plugin, add a contract case under `fixtures/<case>/`.
+  The generated `fixtures/sample.csv` exercises the smoke test. The contract
+  runner expects `case.json`, a synthetic input, and an expected result or error
+  in the case directory. For a successful importer result, include history
+  coverage and unsupported-event diagnostics. Follow the
+  [fixture reference](../reference/plugin-hooks.md#contract-test-fixtures) and
+  the [csv-generic example](../../plugins/csv-generic/fixtures/sample/case.json).
+- Use the [plugin contribution checklist](../../CONTRIBUTING.md#plugin-contributions)
+  to prepare your README, catalog entry, and verification.
 - Read [plugin architecture](../explanation/plugin-architecture.md) to
   understand the lifecycle and dispatch model.
 - Review [plugin compatibility](../explanation/plugin-compatibility.md)

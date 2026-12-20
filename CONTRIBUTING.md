@@ -132,17 +132,65 @@ Changes under `schema/`, storage behavior, or activity/projection semantics must
 
 ## Plugin contributions
 
-For plugin-related work:
+### Choose a contract
 
-- Follow plugin contracts and manifest conventions in `docs/reference/plugin-manifest.md` and `docs/reference/plugin-hooks.md`.
-- Keep plugin behavior explicit, idempotent, and auditable.
-- Add tests covering manifest validation and runtime behavior.
-- Document configuration and expected inputs/outputs.
-- For REST or MCP data providers, use the `external/connector` contract in API
-  `1.1`. Keep transport, provider rules, and authentication handling inside the plugin;
-  see [connector hooks](docs/reference/plugin-hooks.md#connector-hooks) and the
-  [brapi example connector](plugins/brapi/README.md). Include offline
-  fixtures and mock external I/O in transport tests.
+Check the [plugin catalog](plugins/README.md#plugin-catalog) for an existing
+plugin that covers the provider, format, or capability. Use the
+[extension ownership guide](docs/explanation/product-scope.md#where-additional-value-belongs)
+to decide whether the work fits a bundled plugin or an independent extension
+that uses Rikdom's files or Python APIs.
+
+- For statement imports, start with `rikdom plugin init NAME` and the
+  [first plugin tutorial](docs/tutorials/first-plugin.md).
+- For normalized local price or FX series, start with
+  `rikdom plugin init NAME --type enrichment` and the
+  [enrichment contract](docs/reference/enrichment.md#contract-fixtures-and-sdk).
+- For explicit read-only REST or MCP queries, use `external/connector` with API
+  `1.1` or `1.2`. Keep transport, provider rules, and authentication in the
+  plugin. Start with the [connector hooks](docs/reference/plugin-hooks.md#connector-hooks)
+  and the [brapi example](plugins/brapi/README.md).
+- For other supported hooks, start with the
+  [hooks reference](docs/reference/plugin-hooks.md) and an example from the catalog.
+
+Check the [manifest reference](docs/reference/plugin-manifest.md) and
+[stability policy](docs/explanation/plugin-compatibility.md#stability-tiers-per-hook)
+for the API version and stability of the hooks you use.
+
+### Organize and document the plugin
+
+- Put new bundled plugins directly under `plugins/<name>/`. Use a unique
+  lowercase hyphen-separated slug for the directory and the `name` in
+  `plugin.json`. Keep existing slugs stable because CLI commands refer to them.
+- Keep hook entry points, provider-specific code, and fixtures in the plugin
+  directory. Load optional dependencies and read credentials when the selected
+  operation needs them. Keep module import, construction, and connector
+  descriptions free of network calls and writes.
+- Make results deterministic for the same local inputs and make writes
+  idempotent. Report data gaps and degraded results using the hook's documented
+  result or error shape.
+- In the plugin's `README.md`, document supported inputs and coverage limits,
+  outputs and side effects, prerequisites, and configuration. Include a runnable
+  example using tracked synthetic data. Describe how users supply credentials
+  when needed and keep secrets out of files committed to the repository.
+- Add a short entry to the [plugin catalog](plugins/README.md#plugin-catalog)
+  under each implemented plugin type. Describe the specific provider, format,
+  or capability so readers can find the right plugin.
+
+### Verify the plugin
+
+- Add an offline [contract fixture](docs/reference/plugin-hooks.md#contract-test-fixtures)
+  under `fixtures/<case>/` for each implemented data hook. Include `case.json`
+  and the expected result or error. The default importer scaffold provides a
+  smoke-test CSV. Add a contract case before submitting the plugin.
+- Add a successful case and representative failure coverage. For source plugins,
+  include [history-coverage and unsupported-event diagnostics](docs/reference/import-diagnostics.md)
+  in successful results. For connectors, mock external I/O in transport tests
+  and keep contract cases independent of credentials and live services.
+- Check discovery with `uv run rikdom plugins list --plugins-dir plugins`.
+  Run the plugin through its normal entry point with synthetic inputs, then run
+  `uv run python -m unittest tests.test_plugin_contracts -v` and any focused tests
+  for the behavior you changed. The contract suite loads plugins through the
+  runtime and compares successful results across repeat runs.
 
 ## Reporting bugs and requesting features
 
