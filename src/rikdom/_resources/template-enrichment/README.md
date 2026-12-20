@@ -11,11 +11,22 @@ Run from the generated plugin directory:
 uv run python -m unittest discover -s tests -v
 ```
 
-From the directory containing the generated plugin:
+From the directory containing the generated plugin, pass a request file to
+`--request`. This example reads the request from standard input.
 
 ```bash
 uv run rikdom enrichment --plugin {{plugin_name}} --plugins-dir . \
-  --request '{"contract_version":"1.0","source":{"path":"{{plugin_name}}/fixtures/sample/input.json"},"lookups":[{"series_id":"br-price","as_of":"2026-01-02T00:00:00Z","max_age_seconds":0}]}'
+  --request /dev/stdin <<'JSON'
+{
+  "contract_version": "1.0",
+  "source": {"path": "{{plugin_name}}/fixtures/sample/input.json"},
+  "lookups": [{
+    "series_id": "br-price",
+    "as_of": "2026-01-02T00:00:00Z",
+    "max_age_seconds": 0
+  }]
+}
+JSON
 ```
 
 The example selects corrected synthetic BRL value `12`; adding
