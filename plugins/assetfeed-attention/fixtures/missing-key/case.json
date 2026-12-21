@@ -1,0 +1,4 @@
+{
+  "hook": "output",
+  "env": {"ASSETFEED_API_KEY": ""}
+}

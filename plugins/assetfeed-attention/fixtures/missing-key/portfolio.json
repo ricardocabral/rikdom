@@ -1,0 +1,32 @@
+{
+  "holdings": [
+    {
+      "id": "h-fund",
+      "asset_type_id": "fund",
+      "label": "Example Balanced Fund",
+      "market_value": {"amount": 1000, "currency": "USD"},
+      "as_of": "2026-12-20T00:00:00Z"
+    },
+    {
+      "id": "h-cash",
+      "asset_type_id": "cash_equivalent",
+      "label": "Example Cash",
+      "market_value": {"amount": 500, "currency": "USD"},
+      "as_of": "2026-12-20T00:00:00Z"
+    },
+    {
+      "id": "h-skipped",
+      "asset_type_id": "stock",
+      "label": "Example Stock Left Out",
+      "identifiers": {"ticker": "EXMPL"},
+      "market_value": {"amount": 200, "currency": "USD"},
+      "as_of": "2026-12-20T00:00:00Z"
+    }
+  ],
+  "extensions": {
+    "rikdom_assetfeed": {
+      "max_assets": 10,
+      "holdings": {"h-skipped": {"skip": true}}
+    }
+  }
+}

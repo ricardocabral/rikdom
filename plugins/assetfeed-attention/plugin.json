@@ -1,0 +1,9 @@
+{
+  "name": "assetfeed-attention",
+  "version": "0.1.0",
+  "api_version": "1.0",
+  "plugin_types": ["output"],
+  "module": "plugin",
+  "class_name": "Plugin",
+  "description": "Report how much each holding was discussed in the last 7 days, from AssetFeed"
+}

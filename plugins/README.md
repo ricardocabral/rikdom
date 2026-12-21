@@ -48,6 +48,7 @@ Canonical docs:
 
 ### Reports (`output`)
 
+- [assetfeed-attention](assetfeed-attention/README.md) adds a 7-day mentions and sentiment-index column per holding from AssetFeed; needs your own API key.
 - [quarto-portfolio-report](quarto-portfolio-report/README.md) renders a portfolio report with Quarto.
 
 ### Storage mirrors (`state/storage`)
@@ -140,6 +141,6 @@ generic `income` stays outside those totals.
 | [wealthfolio_activity_csv](wealthfolio_activity_csv/README.md) | Explicit amount is net; quantity × price fallback has unknown basis | Generic income is not reclassified as dividends; attached tax/fee evidence is preserved. |
 | [wealthfolio_export_json](wealthfolio_export_json/README.md) | Explicit amount/net_amount is net; quantity × price fallback has unknown basis | Generic income is not reclassified as dividends; attached tax/fee evidence is preserved. |
 
-The other first-party plugins (`asset-types-br-catalog`, `brapi`,
+The other first-party plugins (`asset-types-br-catalog`, `assetfeed-attention`, `brapi`,
 `duckdb-storage`, `frankfurter`, `quarto-portfolio-report`) provide catalogs,
 external queries, storage or output. They do not import posted source income.

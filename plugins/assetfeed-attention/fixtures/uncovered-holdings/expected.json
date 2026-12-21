@@ -1,0 +1,9 @@
+{
+  "plugin": "assetfeed-attention",
+  "artifacts": [
+    {"type": "html_dashboard", "path": "out/assetfeed-attention.html"},
+    {"type": "json", "path": "out/assetfeed-attention.json"}
+  ],
+  "summary": {"holdings": 3, "requests_sent": 0, "not_covered": 3},
+  "warnings": []
+}
