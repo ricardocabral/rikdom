@@ -1,114 +1,110 @@
 # assetfeed-attention
 
-Pluggy `output` plugin that adds an attention column next to each holding: how
-much people discussed the asset over the last 7 days, and the latest AssetFeed
-sentiment index. Data comes from the AssetFeed market data API
+Shows, next to each holding you map, how much people discussed the asset and the
+latest AssetFeed sentiment index. Data comes from the AssetFeed market data API
 (<https://assetfeed.com/market-data/api>).
 
-It is optional and off by default. Nothing changes unless you select it with
-`--plugin assetfeed-attention` and provide your own AssetFeed API key. Core
-contains no AssetFeed code, and the plugin never writes to the portfolio or
-snapshot files: the result is a separate report next to them.
+It works in two steps:
 
-## Run
+1. The `attention` connector operation (`external/connector`) makes the requests
+   and prints the evidence as JSON.
+2. The `output` hook renders that saved file. It needs no key and no network.
 
-From the repository root:
+It is optional. It never writes to portfolio or snapshot files.
+
+## Try it offline
+
+The fixtures hold synthetic evidence, so the report runs without a key:
 
 ```bash
-export ASSETFEED_API_KEY="your-own-key"
 uv run rikdom viz --plugin assetfeed-attention --plugins-dir plugins \
-  --portfolio data-sample/portfolio.json \
-  --snapshots data-sample/snapshots.jsonl \
+  --portfolio plugins/assetfeed-attention/fixtures/report/portfolio.json \
+  --snapshots plugins/assetfeed-attention/fixtures/report/snapshots.jsonl \
   --out out/assetfeed-attention.html
 ```
 
-The plugin writes two files to the folder of `--out`. If `--out` has another
-name, `viz` also copies the page there:
+## Map your holdings
 
-- `assetfeed-attention.html`: a table with one row per holding.
-- `assetfeed-attention.json`: the same rows as data, for scripts.
-
-`--snapshots` is required by the command, but this plugin does not read it.
-
-## Authentication
-
-Set `ASSETFEED_API_KEY` in the environment. The plugin sends it only as the
-`X-Api-Token` header, never in a URL, and does not forward it on a redirect. Do
-not put the key in `portfolio.json`, fixtures or any file you commit.
-
-Without a key the plugin stops with a message before it reads anything or
-makes a request, and writes no files.
-
-## Which holdings are matched
-
-| Holding | AssetFeed class | Identifier |
-| --- | --- | --- |
-| `asset_type_id` `stock` | `stock` | `identifiers.ticker`, upper-cased |
-| `asset_type_id` `etf` | `etf` | `identifiers.ticker`, upper-cased |
-| `asset_type_id` `cryptocurrency` | `crypto` | `identifiers.ticker` as written |
-
-Every other holding (funds, REITs, cash, bonds, and holdings without a ticker)
-is listed as "Not matched to an AssetFeed asset". No request is made for it and
-it is not an error. The same asset held in several accounts is requested once.
-
-AssetFeed does not cover every ticker. If it has no data for an asset, the row
-shows the message AssetFeed returned and the run continues.
-
-To match a holding another way, or to leave one out, add settings under
-`extensions.rikdom_assetfeed` in `portfolio.json`. Settings contain no secrets:
+Add this to `portfolio.json`. It contains no secrets.
 
 ```json
 {
   "extensions": {
     "rikdom_assetfeed": {
+      "evidence": "assetfeed-evidence.json",
       "max_assets": 10,
       "holdings": {
-        "h-crypto-btc": {"class": "crypto", "identifier": "BTC"},
-        "h-gold": {"class": "commodity", "identifier": "gold"},
-        "h-petr4": {"skip": true}
+        "h-apple": {"class": "stock", "identifier": "AAPL"},
+        "h-btc": {"class": "crypto", "identifier": "bitcoin"}
       }
     }
   }
 }
 ```
 
-`class` is one of `crypto`, `stock`, `etf`, `forex` or `commodity`. The
-identifier is whatever AssetFeed uses for the asset (see the API reference
-linked below). Unknown setting names are rejected so a typo does not silently
-change what is requested.
+`evidence` is the saved connector result, relative to the portfolio folder.
 
-## Requests and limits
+Only mapped holdings are looked up. Nothing is guessed from a ticker, because the
+same ticker can belong to different listings. `class` is `crypto`, `stock`,
+`etf`, `forex` or `commodity`. `identifier` is what AssetFeed uses: a coin or
+commodity slug (`bitcoin`, `gold`), a stock or ETF ticker (`AAPL`), or a forex
+pair (`EUR-USD`). Check that a ticker refers to your listing before mapping it.
 
-Each matched asset needs two requests: one for mentions and one for the
-sentiment index. By default a run looks up at most 10 assets, in portfolio
-order. Raise or lower this with `max_assets`. Holdings past the limit stay in
-the report as "not requested", and a warning says how many.
+## Fetch and render
 
-The number of requests your key allows depends on your AssetFeed account.
-Details are on <https://assetfeed.com/market-data/api>. If AssetFeed refuses a
-request because of a quota, a key problem or a server error, the run stops,
-the message is shown as returned, and the remaining holdings are marked as not
-requested. Results already collected are kept in the report.
+```bash
+export ASSETFEED_API_KEY="your-own-key"
+uv run rikdom connector query --plugin assetfeed-attention --plugins-dir plugins \
+  --operation attention --params '{"portfolio":"data/portfolio.json"}' \
+  > data/assetfeed-evidence.new.json \
+  && mv data/assetfeed-evidence.new.json data/assetfeed-evidence.json
 
-## Result meaning
+uv run rikdom viz --plugin assetfeed-attention --plugins-dir plugins \
+  --portfolio data/portfolio.json --snapshots data/snapshots.jsonl \
+  --out out/assetfeed-attention.html
+```
 
-- The data is daily, for UTC days. Mentions are the sum over the days returned
-  for the last 7 days; the row shows the first and last day and how many days
-  had a value.
-- The index is the latest day that has a value, shown with its date. It runs
-  from 0 (very bearish) to 100 (very bullish).
-- A missing value is shown as "no data". It is never turned into zero. A zero
-  mention count means AssetFeed reported zero.
-- The figures describe how much an asset is discussed. They are not a forecast,
-  and they do not change holdings, quantities or valuations.
+Writing to a temporary name first keeps your last good evidence when a fetch
+fails. `viz` writes `assetfeed-attention.html` and `assetfeed-attention.json` to
+the folder of `--out`, and copies the page to `--out`. It refuses an `--out` that
+is the portfolio, snapshots, FX history, evidence file or JSON report.
+`--snapshots` is required by the command, but this plugin does not read it.
 
-This plugin asks for the last 7 days. AssetFeed keeps history of up to 365 days
-depending on the plan; see the API page for what your key can read.
+The key is sent only as the `X-Api-Token` header to
+`https://api.assetfeed.com`. Redirects are refused and responses are limited to
+1 MB.
+
+## Requests and failures
+
+Each mapped asset needs two requests, one for mentions and one for the sentiment
+index. A run looks up at most `max_assets` assets (10 by default).
+
+- If one of the two series is unavailable, the other is kept and the gap is
+  recorded.
+- A rejected key, quota refusal, server or network error stops the run. If
+  nothing usable arrived before it, the command fails and prints no evidence.
+  Otherwise the evidence has `"status": "degraded"`, and `viz` says so in the
+  terminal, the HTML and the JSON.
+
+## What the numbers mean
+
+- Each request asks for 7 days. The data is daily, by UTC day, and arrives with
+  a delay: the newest day is often the day before yesterday. The report shows the
+  dates that actually arrived.
+- Mentions are the sum over the days that have a value. The row shows the first
+  and last day and the number of days.
+- The index is the latest day that has a value, from 0 (very bearish) to 100
+  (very bullish).
+- A missing value is shown as "no data", never as zero.
+- A series with a repeated, invalid or future date, with days spread over more
+  than 7, or with a newest day more than 9 days old is rejected as a whole.
+
+The figures describe how much an asset is discussed. They are not a forecast and
+do not change holdings, quantities or valuations.
 
 ## Verification
 
-Contract fixtures are offline and need no key. Transport and result handling
-are tested at the HTTP boundary with mocks.
+Fixtures and tests are offline and use mocked responses.
 
 ```bash
 uv run rikdom plugins list --plugins-dir plugins

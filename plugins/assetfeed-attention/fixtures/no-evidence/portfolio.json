@@ -1,0 +1,55 @@
+{
+  "holdings": [
+    {
+      "id": "h-apple",
+      "asset_type_id": "stock",
+      "label": "Example Apple position",
+      "market_value": {
+        "amount": 100,
+        "currency": "USD"
+      },
+      "as_of": "2026-12-22T00:00:00Z",
+      "identifiers": {
+        "ticker": "AAPL"
+      }
+    },
+    {
+      "id": "h-btc",
+      "asset_type_id": "cryptocurrency",
+      "label": "Example Bitcoin position",
+      "market_value": {
+        "amount": 100,
+        "currency": "USD"
+      },
+      "as_of": "2026-12-22T00:00:00Z",
+      "identifiers": {
+        "ticker": "BTC"
+      }
+    },
+    {
+      "id": "h-fund",
+      "asset_type_id": "fund",
+      "label": "Example Balanced Fund",
+      "market_value": {
+        "amount": 100,
+        "currency": "USD"
+      },
+      "as_of": "2026-12-22T00:00:00Z"
+    }
+  ],
+  "extensions": {
+    "rikdom_assetfeed": {
+      "evidence": "evidence.json",
+      "holdings": {
+        "h-apple": {
+          "class": "stock",
+          "identifier": "AAPL"
+        },
+        "h-btc": {
+          "class": "crypto",
+          "identifier": "bitcoin"
+        }
+      }
+    }
+  }
+}

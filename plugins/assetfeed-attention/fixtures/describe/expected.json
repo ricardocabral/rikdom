@@ -1,0 +1,20 @@
+{
+  "contractVersion": "1.0",
+  "readOnly": true,
+  "provider": "AssetFeed",
+  "transport": "REST",
+  "auth": {
+    "environment": "ASSETFEED_API_KEY",
+    "scheme": "X-Api-Token"
+  },
+  "operations": {
+    "attention": {
+      "parameters": [
+        "portfolio"
+      ],
+      "requiredParameters": [
+        "portfolio"
+      ]
+    }
+  }
+}

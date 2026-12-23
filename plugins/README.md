@@ -33,6 +33,7 @@ Canonical docs:
 
 ### External queries (`external/connector`)
 
+- [assetfeed-attention](assetfeed-attention/README.md) queries AssetFeed daily mentions and sentiment index for mapped holdings; needs your own API key.
 - [brapi](brapi/README.md) queries Brazilian market data through the BrAPI REST API.
 - [frankfurter](frankfurter/README.md) queries dated exchange rates from Frankfurter.
 - [pluggy](pluggy/README.md) acquires investment and bank account data from MeuPluggy.
@@ -48,7 +49,7 @@ Canonical docs:
 
 ### Reports (`output`)
 
-- [assetfeed-attention](assetfeed-attention/README.md) adds a 7-day mentions and sentiment-index column per holding from AssetFeed; needs your own API key.
+- [assetfeed-attention](assetfeed-attention/README.md) renders saved AssetFeed mentions and sentiment-index evidence per holding, offline.
 - [quarto-portfolio-report](quarto-portfolio-report/README.md) renders a portfolio report with Quarto.
 
 ### Storage mirrors (`state/storage`)

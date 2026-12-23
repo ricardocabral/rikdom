@@ -1,5 +1,0 @@
-{
-  "hook": "output",
-  "env": {"ASSETFEED_API_KEY": "fixture-key-not-a-real-key"},
-  "ignore_fields": ["path"]
-}

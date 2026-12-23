@@ -6,90 +6,108 @@ import re
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import HTTPRedirectHandler
 
+from rikdom.cli import main
 from rikdom.plugin_engine.contracts import OutputRequest, PluginContext
 from rikdom.plugin_engine.manifest import load_manifest
 from rikdom.plugin_engine.runtime import load_plugin_instance
 
-_PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugins" / "assetfeed-attention"
+_ROOT = Path(__file__).resolve().parents[1]
+_PLUGINS = _ROOT / "plugins"
+_PLUGIN_DIR = _PLUGINS / "assetfeed-attention"
 _plugin = load_plugin_instance(_PLUGIN_DIR, load_manifest(_PLUGIN_DIR))
 _module = sys.modules[type(_plugin).__module__]
 AssetfeedError = _module.AssetfeedError
 
 KEY = "test-secret-key"
-DAYS = [f"2026-12-{day}" for day in range(14, 21)]
 DOCS_URL = "https://assetfeed.com/market-data/api"
+TRANSPORT = "urllib.request.OpenerDirector.open"
+CTX = PluginContext(run_id="test", plugin_name="assetfeed-attention")
+TODAY = datetime.now(timezone.utc).date()
 
 
-def holding(holding_id, asset_type_id, label, ticker=None):
-    item = {
+def day(age):
+    return (TODAY - timedelta(days=age)).isoformat()
+
+
+# What a key with a 7-day window gets: seven days ending the day before yesterday.
+DAYS = [day(age) for age in range(8, 1, -1)]
+AAPL = {"class": "stock", "identifier": "AAPL"}
+BITCOIN = {"class": "crypto", "identifier": "bitcoin"}
+
+
+def holding(holding_id, label="Example", asset_type_id="stock"):
+    return {
         "id": holding_id,
         "asset_type_id": asset_type_id,
         "label": label,
         "market_value": {"amount": 100, "currency": "USD"},
         "as_of": "2026-12-20T00:00:00Z",
     }
-    if ticker:
-        item["identifiers"] = {"ticker": ticker}
-    return item
 
 
-def make_portfolio(holdings, settings=None):
-    portfolio = {"holdings": holdings}
-    if settings is not None:
-        portfolio["extensions"] = {"rikdom_assetfeed": settings}
-    return portfolio
+def make_portfolio(mapping, extra=(), **settings):
+    return {
+        "holdings": [holding(hid) for hid in mapping] + list(extra),
+        "extensions": {
+            "rikdom_assetfeed": {"evidence": "evidence.json", "holdings": mapping, **settings}
+        },
+    }
 
 
-def chart(asset_class, identifier, name, kind, values):
+def series(values, days=None):
+    return [{"date": d, "value": v} for d, v in zip(days or DAYS, values)]
+
+
+def chart(asset, kind, points, name="Example Asset"):
     return {
         "success": True,
         "data": {
-            "asset": {"class": asset_class, "identifier": identifier, "name": name},
+            "asset": {**asset, "name": name},
             "kind": kind,
             "unit": "mentions per day" if kind == "mentions" else "index",
-            "days": len(values),
-            "series": [
-                {"date": day, "value": value} for day, value in zip(DAYS, values)
-            ],
+            "days": 7,
+            "series": points,
         },
         "meta": None,
     }
 
 
-def http_error(status, body=None):
+def answers(asset=AAPL, mentions=None, index=None, name="Apple"):
+    key = (asset["class"], asset["identifier"])
+    return {
+        (*key, "mentions"): chart(asset, "mentions", mentions or series([10] * 7), name),
+        (*key, "index"): chart(asset, "index", index or series(range(50, 57)), name),
+    }
+
+
+def http_error(status, message=None):
+    body = {"success": False, "error": {"message": message}} if message else None
     raw = b"" if body is None else json.dumps(body).encode("utf-8")
-    return HTTPError(
-        "https://api.assetfeed.com/api/v2/get_chart_data",
-        status,
-        "failed",
-        {},
-        io.BytesIO(raw),
-    )
+    return HTTPError(_module.ENDPOINT, status, "failed", {}, io.BytesIO(raw))
 
 
 class FakeApi:
     """Stands in for the HTTP boundary; keyed by (class, identifier, kind)."""
 
-    def __init__(self, responses=None, default=None):
+    def __init__(self, responses=None):
         self.responses = responses or {}
-        self.default = default
         self.requests = []
 
-    def __call__(self, request, timeout=None):
+    def __call__(self, request, data=None, timeout=None):
         self.requests.append(request)
         query = {k: v[0] for k, v in parse_qs(urlsplit(request.full_url).query).items()}
-        key = (query.get("class"), query.get("identifier"), query.get("kind"))
-        outcome = self.responses.get(key, self.default)
-        if outcome is None:
-            raise AssertionError(f"unexpected request {key}")
+        outcome = self.responses[(query["class"], query["identifier"], query["kind"])]
         if isinstance(outcome, BaseException):
             raise outcome
+        if isinstance(outcome, bytes):
+            return io.BytesIO(outcome)
         return io.BytesIO(json.dumps(outcome).encode("utf-8"))
 
     def queries(self):
@@ -99,471 +117,327 @@ class FakeApi:
         ]
 
 
-def stock_api(identifier="AAPL", name="Apple", mentions=None, index=None):
-    return {
-        ("stock", identifier, "mentions"): chart(
-            "stock", identifier, name, "mentions", mentions or [10] * 7
-        ),
-        ("stock", identifier, "index"): chart(
-            "stock", identifier, name, "index", index or [50, 51, 52, 53, 54, 55, 56]
-        ),
-    }
-
-
-class AssetfeedAttentionTests(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self) -> None:
         env = patch.dict("os.environ", {"ASSETFEED_API_KEY": KEY})
         env.start()
         self.addCleanup(env.stop)
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.portfolio = self.root / "portfolio.json"
+        self.snapshots = self.root / "snapshots.jsonl"
+        self.evidence = self.root / "evidence.json"
+        self.out = self.root / "out"
+        self.snapshots.write_text("", encoding="utf-8")
 
-    def run_output(self, portfolio, api=None):
-        portfolio_path = self.root / "portfolio.json"
-        portfolio_path.write_text(json.dumps(portfolio), encoding="utf-8")
-        snapshots_path = self.root / "snapshots.jsonl"
-        snapshots_path.write_text("", encoding="utf-8")
-        out_dir = self.root / "out"
-        request = OutputRequest(
-            portfolio_path=str(portfolio_path),
-            snapshots_path=str(snapshots_path),
-            output_dir=str(out_dir),
-            options={},
+    def write_portfolio(self, portfolio):
+        self.portfolio.write_text(json.dumps(portfolio), encoding="utf-8")
+
+    def fetch(self, portfolio, responses):
+        self.write_portfolio(portfolio)
+        api = FakeApi(responses)
+        with patch(TRANSPORT, side_effect=api):
+            data = _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+        return data, api
+
+    def save(self, data, retrieved_at=None):
+        self.evidence.write_text(
+            json.dumps(
+                {
+                    "plugin": {"name": "assetfeed-attention"},
+                    "operation": "attention",
+                    "retrievedAt": retrieved_at or datetime.now(timezone.utc).isoformat(),
+                    "data": data,
+                }
+            ),
+            encoding="utf-8",
         )
-        ctx = PluginContext(run_id="test", plugin_name="assetfeed-attention")
-        api = api if api is not None else FakeApi()
-        with patch.object(_module, "urlopen", side_effect=api):
-            payload = _plugin.output(ctx, request)
-        return payload, out_dir, api
 
-    def rows(self, out_dir):
-        report = json.loads((out_dir / "assetfeed-attention.json").read_text("utf-8"))
-        return {row["holding_id"]: row for row in report["holdings"]}
+    def render(self, **options):
+        request = OutputRequest(str(self.portfolio), str(self.snapshots), str(self.out), options)
+        errors = io.StringIO()
+        with patch(TRANSPORT, side_effect=AssertionError("render must be offline")):
+            with redirect_stderr(errors):
+                payload = _plugin.output(CTX, request)
+        return payload, errors.getvalue()
 
-    def html(self, out_dir):
-        return (out_dir / "assetfeed-attention.html").read_text("utf-8")
+    def report(self):
+        return json.loads((self.out / "assetfeed-attention.json").read_text("utf-8"))
 
-    # --- key handling -------------------------------------------------
+    def html(self):
+        return (self.out / "assetfeed-attention.html").read_text("utf-8")
 
-    def test_without_key_makes_no_request_and_writes_nothing(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        for value in ("", "   "):
-            with self.subTest(value=value):
-                with patch.dict("os.environ", {"ASSETFEED_API_KEY": value}):
-                    with self.assertRaises(AssetfeedError) as raised:
-                        self.run_output(portfolio)
-                self.assertIn("ASSETFEED_API_KEY", str(raised.exception))
-                self.assertFalse((self.root / "out").exists())
 
-    def test_without_key_urlopen_is_never_called(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        with patch.dict("os.environ", {"ASSETFEED_API_KEY": ""}):
-            with patch.object(_module, "urlopen") as urlopen:
-                with self.assertRaises(AssetfeedError):
-                    self.run_output(portfolio, api=urlopen)
-        urlopen.assert_not_called()
+class ConnectorTests(Base):
+    def test_describe_needs_no_key_or_network(self) -> None:
+        with patch.dict("os.environ", {"ASSETFEED_API_KEY": ""}), patch(TRANSPORT) as transport:
+            described = _plugin.connector_describe(CTX)
+        transport.assert_not_called()
+        self.assertTrue(described["readOnly"])
+        self.assertEqual(list(described["operations"]), ["attention"])
 
-    def test_key_with_line_break_is_rejected_before_request(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        with patch.dict("os.environ", {"ASSETFEED_API_KEY": "bad\r\nX-Evil: 1"}):
-            with self.assertRaises(AssetfeedError):
-                self.run_output(portfolio, api=FakeApi(default=chart(
-                    "stock", "AAPL", "Apple", "mentions", [1] * 7)))
+    def test_without_key_or_with_broken_key_makes_no_request(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL}))
+        for key in ("", "  ", "a\nb"):
+            with patch.dict("os.environ", {"ASSETFEED_API_KEY": key}), patch(TRANSPORT) as transport:
+                with self.assertRaisesRegex(AssetfeedError, "ASSETFEED_API_KEY"):
+                    _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+            transport.assert_not_called()
 
-    def test_import_and_construction_make_no_network_calls(self) -> None:
-        with patch.object(_module, "urlopen") as urlopen:
-            load_plugin_instance(_PLUGIN_DIR, load_manifest(_PLUGIN_DIR))
-        urlopen.assert_not_called()
-
-    # --- request shape ------------------------------------------------
-
-    def test_sends_two_requests_per_asset_with_token_header(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", " aapl ")])
-        _, _, api = self.run_output(portfolio, FakeApi(stock_api()))
-        self.assertEqual(len(api.requests), 2)
-        for request in api.requests:
-            url = urlsplit(request.full_url)
-            self.assertEqual(url.scheme, "https")
-            self.assertEqual(url.netloc, "api.assetfeed.com")
-            self.assertEqual(url.path, "/api/v2/get_chart_data")
-            headers = {n.lower(): v for n, v in request.header_items()}
-            self.assertEqual(headers["x-api-token"], KEY)
-            self.assertNotIn(KEY, request.full_url)
+    def test_two_requests_per_asset_for_seven_days_with_token_header(self) -> None:
+        data, api = self.fetch(make_portfolio({"h1": AAPL, "h2": AAPL}), answers())
         self.assertEqual(
             api.queries(),
-            [
-                {"class": "stock", "identifier": "AAPL", "kind": "mentions", "days": "7"},
-                {"class": "stock", "identifier": "AAPL", "kind": "index", "days": "7"},
-            ],
+            [{**AAPL, "kind": kind, "days": "7"} for kind in ("mentions", "index")],
         )
+        for request in api.requests:
+            self.assertEqual(request.get_header("X-api-token"), KEY)
+            self.assertNotIn(KEY, request.full_url)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["assets"][0]["mentions"]["series"], series([10] * 7))
+        self.assertNotIn(KEY, json.dumps(data))
 
-    def test_redirect_does_not_forward_the_token(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, _, api = self.run_output(portfolio, FakeApi(stock_api()))
-        redirected = HTTPRedirectHandler().redirect_request(
-            api.requests[0], None, 302, "Found", {}, "https://other.example/x"
-        )
-        self.assertIsNone(redirected.get_header("X-api-token"))
-
-    # --- coverage and mapping ----------------------------------------
-
-    def test_uncovered_holdings_are_listed_without_requests(self) -> None:
-        portfolio = make_portfolio(
-            [
-                holding("fund", "fund", "Some Fund"),
-                holding("cash", "cash_equivalent", "Cash"),
-                holding("reit", "reit", "HGLG11", "HGLG11"),
-                holding("noticker", "stock", "Unlabelled stock"),
-            ]
-        )
-        payload, out_dir, api = self.run_output(portfolio)
-        self.assertEqual(api.requests, [])
-        rows = self.rows(out_dir)
-        self.assertEqual({r["status"] for r in rows.values()}, {"not_covered"})
-        self.assertEqual(payload["warnings"], [])
-
-    def test_default_mapping_for_stock_etf_and_crypto(self) -> None:
-        api = FakeApi(default=chart("x", "x", "X", "mentions", [1] * 7))
-        portfolio = make_portfolio(
-            [
-                holding("a", "stock", "Apple", "AAPL"),
-                holding("b", "etf", "Fund", "spy"),
-                holding("c", "cryptocurrency", "Bitcoin", "BTC"),
-            ]
-        )
-        self.run_output(portfolio, api)
-        pairs = {(q["class"], q["identifier"]) for q in api.queries()}
-        self.assertEqual(
-            pairs, {("stock", "AAPL"), ("etf", "SPY"), ("crypto", "BTC")}
-        )
-
-    def test_explicit_mapping_overrides_and_can_skip(self) -> None:
-        api = FakeApi(default=chart("x", "x", "X", "mentions", [1] * 7))
-        portfolio = make_portfolio(
-            [
-                holding("btc", "cryptocurrency", "Bitcoin"),
-                holding("gold", "other_asset", "Gold"),
-                holding("petr", "stock", "Petrobras", "PETR4"),
-            ],
-            {
-                "holdings": {
-                    "btc": {"class": "crypto", "identifier": "BTC"},
-                    "gold": {"class": "commodity", "identifier": "gold"},
-                    "petr": {"skip": True},
-                }
-            },
-        )
-        _, out_dir, _ = self.run_output(portfolio, api)
-        pairs = {(q["class"], q["identifier"]) for q in api.queries()}
-        self.assertEqual(pairs, {("crypto", "BTC"), ("commodity", "gold")})
-        self.assertEqual(self.rows(out_dir)["petr"]["status"], "not_covered")
-
-    def test_same_asset_in_two_accounts_is_requested_once(self) -> None:
-        portfolio = make_portfolio(
-            [
-                holding("a1", "stock", "Apple (account 1)", "AAPL"),
-                holding("a2", "stock", "Apple (account 2)", "AAPL"),
-            ]
-        )
-        _, out_dir, api = self.run_output(portfolio, FakeApi(stock_api()))
+    def test_tickers_are_never_guessed(self) -> None:
+        unmapped = {**holding("h9"), "identifiers": {"ticker": "MSFT"}}
+        data, api = self.fetch(make_portfolio({"h1": AAPL}, [unmapped]), answers())
         self.assertEqual(len(api.requests), 2)
-        rows = self.rows(out_dir)
-        self.assertEqual(rows["a1"]["mentions_total"], rows["a2"]["mentions_total"])
+        self.write_portfolio({"holdings": [unmapped]})
+        with patch(TRANSPORT) as transport:
+            with self.assertRaisesRegex(AssetfeedError, "No holding is mapped"):
+                _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+        transport.assert_not_called()
 
-    def test_invalid_settings_fail_before_any_request(self) -> None:
-        holdings = [holding("a", "stock", "Apple", "AAPL")]
-        bad = (
-            {"max_assets": 0},
-            {"max_assets": "10"},
-            {"max_assets": True},
-            {"holdings": []},
-            {"holdings": {"a": {"class": "bonds", "identifier": "X"}}},
-            {"holdings": {"a": {"class": "stock"}}},
-            {"holdings": {"a": {"class": "stock", "identifier": "A B"}}},
-            {"holdings": {"a": {"class": "stock", "identifer": "AAPL"}}},
-            {"unknown_setting": 1},
-        )
-        for settings in bad:
-            with self.subTest(settings=settings):
-                api = FakeApi(stock_api())
-                with self.assertRaises(AssetfeedError):
-                    self.run_output(make_portfolio(holdings, settings), api)
-                self.assertEqual(api.requests, [])
-
-    # --- limit --------------------------------------------------------
-
-    def test_default_limit_is_ten_assets(self) -> None:
-        holdings = [holding(f"h{i}", "stock", f"Stock {i}", f"T{i}") for i in range(12)]
-        api = FakeApi(default=chart("stock", "x", "X", "mentions", [1] * 7))
-        payload, out_dir, _ = self.run_output(make_portfolio(holdings), api)
-        self.assertEqual(len(api.requests), 20)
-        rows = self.rows(out_dir)
-        self.assertEqual(rows["h9"]["status"], "ok")
-        self.assertEqual(rows["h10"]["status"], "limit")
-        self.assertEqual(rows["h11"]["status"], "limit")
-        self.assertTrue(any("10" in w for w in payload["warnings"]))
-
-    def test_limit_can_be_changed_in_settings(self) -> None:
-        holdings = [holding(f"h{i}", "stock", f"Stock {i}", f"T{i}") for i in range(5)]
-        api = FakeApi(default=chart("stock", "x", "X", "mentions", [1] * 7))
-        self.run_output(make_portfolio(holdings, {"max_assets": 2}), api)
-        self.assertEqual(len(api.requests), 4)
-
-    # --- values -------------------------------------------------------
-
-    def test_mentions_are_summed_and_index_is_latest_value(self) -> None:
-        api = FakeApi(
-            stock_api(
-                mentions=[1, 2, 3, 4, 5, 6, 1240],
-                index=[40, 41, 42, 43, 44, 45, 46],
-            )
-        )
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual(row["status"], "ok")
-        self.assertEqual(row["asset_name"], "Apple")
-        self.assertEqual(row["mentions_total"], 1261)
-        self.assertEqual(row["mentions_days"], 7)
-        self.assertEqual((row["period_start"], row["period_end"]), (DAYS[0], DAYS[-1]))
-        self.assertEqual(row["index_value"], 46)
-        self.assertEqual(row["index_date"], DAYS[-1])
-
-    def test_null_index_is_no_data_never_zero(self) -> None:
-        api = FakeApi(stock_api(index=[None] * 7))
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual(row["status"], "ok")
-        self.assertIsNone(row["index_value"])
-        self.assertIsNone(row["index_date"])
-        page = self.html(out_dir)
-        self.assertIn("no data", page)
-
-    def test_index_uses_latest_day_that_has_a_value(self) -> None:
-        api = FakeApi(stock_api(index=[40, 41, 42, None, None, 45, None]))
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual((row["index_value"], row["index_date"]), (45, DAYS[5]))
-
-    def test_zero_mentions_is_a_real_zero_but_missing_days_are_not_counted(self) -> None:
-        api = FakeApi(stock_api(mentions=[0, 0, None, 0, 0, 0, 0]))
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual(row["mentions_total"], 0)
-        self.assertEqual(row["mentions_days"], 6)
-
-    def test_series_without_any_value_is_no_data(self) -> None:
-        api = FakeApi(stock_api(mentions=[None] * 7, index=[None] * 7))
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual(row["status"], "no_data")
-        self.assertIsNone(row["mentions_total"])
-        self.assertIsNone(row["index_value"])
-
-    def test_malformed_series_points_are_treated_as_missing(self) -> None:
-        payload = chart("stock", "AAPL", "Apple", "mentions", [5, 5, 5, 5, 5, 5, 5])
-        payload["data"]["series"][0]["value"] = "many"
-        payload["data"]["series"][1]["value"] = True
-        payload["data"]["series"][2] = "junk"
-        api = FakeApi(stock_api())
-        api.responses[("stock", "AAPL", "mentions")] = payload
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        row = self.rows(out_dir)["h1"]
-        self.assertEqual(row["mentions_total"], 20)
-        self.assertEqual(row["mentions_days"], 4)
-
-    # --- API errors ---------------------------------------------------
-
-    def test_asset_without_data_shows_the_api_message_and_run_continues(self) -> None:
-        message = "No data for this kind of asset."
-        api = FakeApi(stock_api("MSFT", "Microsoft"))
-        api.responses[("stock", "PETR4", "mentions")] = http_error(
-            422, {"success": False, "error": {"code": "no_data", "message": message}}
-        )
-        portfolio = make_portfolio(
-            [
-                holding("p", "stock", "Petrobras", "PETR4"),
-                holding("m", "stock", "Microsoft", "MSFT"),
-            ]
-        )
-        payload, out_dir, _ = self.run_output(portfolio, api)
-        rows = self.rows(out_dir)
-        self.assertEqual(rows["p"]["status"], "no_data")
-        self.assertIn(message, rows["p"]["message"])
-        self.assertEqual(rows["m"]["status"], "ok")
-        self.assertIn(message, self.html(out_dir))
-        index_requests = [q for q in api.queries() if q["kind"] == "index"]
-        self.assertEqual([q["identifier"] for q in index_requests], ["MSFT"])
-        self.assertEqual(payload["summary"]["no_data"], 1)
-
-    def test_quota_refusal_stops_the_run_and_shows_the_message(self) -> None:
-        body = {
-            "success": False,
-            "error": {
-                "code": "quota_reached",
-                "message": "Your quota for this period is used up.",
-                "resets_at": "2026-12-31T00:00:00Z",
-            },
-        }
-        api = FakeApi(default=http_error(429, body))
-        portfolio = make_portfolio(
-            [
-                holding("a", "stock", "Apple", "AAPL"),
-                holding("b", "stock", "Microsoft", "MSFT"),
-            ]
-        )
-        payload, out_dir, _ = self.run_output(portfolio, api)
-        self.assertEqual(len(api.requests), 1)
-        rows = self.rows(out_dir)
-        self.assertEqual(rows["a"]["status"], "error")
-        self.assertIn("Your quota for this period is used up.", rows["a"]["message"])
-        self.assertIn("2026-12-31", rows["a"]["message"])
-        self.assertEqual(rows["b"]["status"], "stopped")
-        self.assertTrue(any("quota" in w for w in payload["warnings"]))
-
-    def test_auth_and_server_errors_stop_the_run_without_leaking_the_key(self) -> None:
-        for status in (401, 403, 500):
-            with self.subTest(status=status):
-                api = FakeApi(
-                    default=http_error(
-                        status,
-                        {"success": False, "error": {"message": f"Refused {KEY}"}},
-                    )
-                    if status == 500
-                    else http_error(
-                        status, {"success": False, "error": {"message": "Bad key."}}
-                    )
-                )
-                portfolio = make_portfolio(
-                    [
-                        holding("a", "stock", "Apple", "AAPL"),
-                        holding("b", "stock", "Microsoft", "MSFT"),
-                    ]
-                )
-                _, out_dir, _ = self.run_output(portfolio, api)
-                self.assertEqual(len(api.requests), 1)
-                rows = self.rows(out_dir)
-                self.assertEqual(rows["a"]["status"], "error")
-                self.assertIn(f"HTTP {status}", rows["a"]["message"])
-                self.assertEqual(rows["b"]["status"], "stopped")
-                combined = self.html(out_dir) + json.dumps(rows)
-                self.assertNotIn(KEY, combined)
-
-    def test_http_error_without_readable_body_gets_a_plain_message(self) -> None:
-        api = FakeApi(default=http_error(502))
-        portfolio = make_portfolio([holding("a", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, api)
-        self.assertIn("HTTP 502", self.rows(out_dir)["a"]["message"])
-
-    def test_transport_and_payload_failures_are_sanitized(self) -> None:
-        failures = (
-            URLError(KEY),
-            TimeoutError(KEY),
-        )
-        for failure in failures:
-            with self.subTest(failure=type(failure).__name__):
-                api = FakeApi(default=failure)
-                portfolio = make_portfolio([holding("a", "stock", "Apple", "AAPL")])
-                _, out_dir, _ = self.run_output(portfolio, api)
-                row = self.rows(out_dir)["a"]
-                self.assertEqual(row["status"], "error")
-                self.assertNotIn(KEY, json.dumps(row))
-        for body in ([], {"success": True, "data": "x"}, {"success": False}):
-            with self.subTest(body=body):
-                api = FakeApi(default=body)
-                portfolio = make_portfolio([holding("a", "stock", "Apple", "AAPL")])
-                _, out_dir, _ = self.run_output(portfolio, api)
-                self.assertEqual(self.rows(out_dir)["a"]["status"], "error")
-
-    # --- output -------------------------------------------------------
-
-    def test_result_shape_and_artifacts(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        payload, out_dir, _ = self.run_output(portfolio, FakeApi(stock_api()))
-        self.assertEqual(payload["plugin"], "assetfeed-attention")
-        kinds = {a["type"]: Path(a["path"]) for a in payload["artifacts"]}
-        self.assertEqual(kinds["html_dashboard"], out_dir / "assetfeed-attention.html")
-        self.assertEqual(kinds["json"], out_dir / "assetfeed-attention.json")
-        for path in kinds.values():
-            self.assertTrue(path.is_file())
-        report = json.loads(kinds["json"].read_text("utf-8"))
-        self.assertEqual(report["window_days"], 7)
-        self.assertEqual(report["source"], DOCS_URL)
-        self.assertIn("UTC", report["note"])
-
-    def test_page_says_daily_utc_and_never_claims_real_time(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        _, out_dir, _ = self.run_output(portfolio, FakeApi(stock_api()))
-        page = self.html(out_dir)
-        self.assertIn("UTC", page)
-        self.assertIn(DOCS_URL, page)
-        self.assertIsNone(re.search(r"real[- ]?time|\blive\b", page, re.I))
-
-    def test_page_escapes_holding_labels(self) -> None:
-        portfolio = make_portfolio(
-            [holding("h1", "fund", "<script>alert(1)</script>")]
-        )
-        _, out_dir, _ = self.run_output(portfolio)
-        page = self.html(out_dir)
-        self.assertNotIn("<script>alert(1)</script>", page)
-        self.assertIn("&lt;script&gt;", page)
-
-    def test_rows_that_were_not_requested_do_not_claim_no_data(self) -> None:
-        holdings = [holding("fund", "fund", "Some Fund")] + [
-            holding(f"s{i}", "stock", f"Stock {i}", f"T{i}") for i in range(3)
+    def test_invalid_settings_and_parameters_fail_before_any_request(self) -> None:
+        bad = [
+            make_portfolio({"h1": {"class": "bond", "identifier": "X"}}),
+            make_portfolio({"h1": {"class": "stock", "identifier": "a b"}}),
+            make_portfolio({"h1": {"class": "stock"}}),
+            make_portfolio({"h1": AAPL}, max_assets=0),
+            make_portfolio({"h1": AAPL}, max_asset=3),
         ]
-        api = FakeApi(default=chart("stock", "x", "X", "mentions", [1] * 7))
-        _, out_dir, _ = self.run_output(
-            make_portfolio(holdings, {"max_assets": 1}), api
-        )
-        rows = self.rows(out_dir)
-        self.assertEqual(rows["s1"]["status"], "limit")
-        page = self.html(out_dir)
-        for label in ("Some Fund", "Stock 1", "Stock 2"):
-            row = re.search(rf"<tr><td>{label}</td>.*?</tr>", page).group(0)
-            self.assertNotIn("no data", row, label)
-
-    def test_same_responses_give_identical_results(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        first, first_dir, _ = self.run_output(portfolio, FakeApi(stock_api()))
-        rows_first = self.rows(first_dir)
-        second, second_dir, _ = self.run_output(portfolio, FakeApi(stock_api()))
-        self.assertEqual(first, second)
-        self.assertEqual(rows_first, self.rows(second_dir))
-
-    def test_portfolio_and_snapshot_files_are_not_modified(self) -> None:
-        portfolio = make_portfolio([holding("h1", "stock", "Apple", "AAPL")])
-        self.run_output(portfolio, FakeApi(stock_api()))
-        self.assertEqual(
-            json.loads((self.root / "portfolio.json").read_text("utf-8")), portfolio
-        )
-        self.assertEqual((self.root / "snapshots.jsonl").read_text("utf-8"), "")
-
-    def test_refuses_to_overwrite_the_portfolio_file(self) -> None:
-        portfolio = make_portfolio([holding("h1", "fund", "Fund")])
-        portfolio_path = self.root / "assetfeed-attention.json"
-        portfolio_path.write_text(json.dumps(portfolio), encoding="utf-8")
-        snapshots_path = self.root / "snapshots.jsonl"
-        snapshots_path.write_text("", encoding="utf-8")
-        request = OutputRequest(
-            portfolio_path=str(portfolio_path),
-            snapshots_path=str(snapshots_path),
-            output_dir=str(self.root),
-            options={},
-        )
-        with patch.object(_module, "urlopen") as urlopen:
+        for portfolio in bad:
+            self.write_portfolio(portfolio)
+            with patch(TRANSPORT) as transport, self.assertRaises(AssetfeedError):
+                _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+            transport.assert_not_called()
+        for operation, params in (("other", {}), ("attention", {}), ("attention", {"portfolio": 1})):
             with self.assertRaises(AssetfeedError):
-                _plugin.output(PluginContext(run_id="t", plugin_name="x"), request)
-        urlopen.assert_not_called()
-        self.assertEqual(
-            json.loads(portfolio_path.read_text("utf-8")), portfolio
+                _plugin.connector_query(CTX, operation, params)
+
+    def test_unavailable_sentiment_keeps_the_mentions(self) -> None:
+        responses = answers()
+        responses[("stock", "AAPL", "index")] = http_error(422, "No sentiment index.")
+        data, _ = self.fetch(make_portfolio({"h1": AAPL}), responses)
+        self.assertEqual(data["status"], "degraded")
+        self.assertEqual(len(data["assets"][0]["mentions"]["series"]), 7)
+        self.assertEqual(data["assets"][0]["index"]["gap"], "HTTP 422: No sentiment index.")
+        self.save(data)
+        _, errors = self.render()
+        row = self.report()["holdings"][0]
+        self.assertEqual((row["status"], row["mentions_total"]), ("partial", 70))
+        self.assertIsNone(row["index_value"])
+        self.assertIn("No sentiment index.", self.html())
+        self.assertIn("degraded", errors)
+
+    def test_answer_for_another_asset_or_series_is_rejected(self) -> None:
+        for wrong in (
+            chart({"class": "stock", "identifier": "MSFT"}, "index", series([1] * 7)),
+            chart({"class": "etf", "identifier": "AAPL"}, "index", series([1] * 7)),
+            chart(AAPL, "mentions", series([1] * 7)),
+        ):
+            responses = {**answers(), ("stock", "AAPL", "index"): wrong}
+            data, _ = self.fetch(make_portfolio({"h1": AAPL}), responses)
+            self.assertEqual(data["assets"][0]["index"]["series"], [])
+            self.assertIn("different asset or series", data["assets"][0]["index"]["gap"])
+
+    def test_bad_daily_observations_reject_the_series(self) -> None:
+        cases = {
+            "repeats": series([1, 1], [day(3), day(3)]),
+            "more than the requested": series([1, 1], [day(20), day(2)]),
+            "stale": series([1], [day(30)]),
+            "invalid date": series([1], ["2026-13-45"]),
+            "future date": series([1], [day(-1)]),
+            "out of range": series([-4]),
+            "not a number": series(["12"]),
+        }
+        for reason, points in cases.items():
+            responses = answers(mentions=points)
+            data, _ = self.fetch(make_portfolio({"h1": AAPL}), responses)
+            metric = data["assets"][0]["mentions"]
+            self.assertEqual(metric["series"], [], reason)
+            self.assertIn(reason, metric["gap"])
+
+    def test_null_is_a_missing_day_and_late_data_is_accepted(self) -> None:
+        points = series([5, None, 0, None, 3], [day(age) for age in (9, 8, 7, 6, 5)])
+        data, _ = self.fetch(make_portfolio({"h1": AAPL}), answers(mentions=points))
+        self.save(data)
+        self.render()
+        row = self.report()["holdings"][0]
+        self.assertEqual((row["mentions_total"], row["mentions_days"]), (8, 3))
+        self.assertEqual((row["period_start"], row["period_end"]), (day(9), day(5)))
+
+    def test_rejected_key_on_first_request_fails_without_evidence(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL, "h2": BITCOIN}))
+        api = FakeApi({("stock", "AAPL", "mentions"): http_error(401, f"Bad key {KEY}")})
+        with patch(TRANSPORT, side_effect=api), self.assertRaises(AssetfeedError) as raised:
+            _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+        self.assertEqual(len(api.requests), 1)
+        self.assertIn("No usable AssetFeed observations. HTTP 401", str(raised.exception))
+        self.assertNotIn(KEY, str(raised.exception))
+
+    def test_later_fatal_error_gives_degraded_evidence_and_stops(self) -> None:
+        responses = {**answers(), ("crypto", "bitcoin", "mentions"): http_error(429, "Slow down.")}
+        data, api = self.fetch(make_portfolio({"h1": AAPL, "h2": BITCOIN}), responses)
+        self.assertEqual(len(api.requests), 3)
+        self.assertEqual(data["status"], "degraded")
+        self.assertIn("run stopped", data["warnings"][0])
+        self.save(data)
+        payload, errors = self.render()
+        self.assertEqual(payload["summary"]["status"], "degraded")
+        self.assertEqual(self.report()["status"], "degraded")
+        self.assertIn("run stopped", self.html())
+        self.assertIn("run stopped", errors)
+
+    def test_no_value_at_all_fails(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL}))
+        api = FakeApi(answers(mentions=series([None] * 7), index=series([None] * 7)))
+        with patch(TRANSPORT, side_effect=api), self.assertRaisesRegex(AssetfeedError, "No usable"):
+            _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+
+    def test_limit_is_reported(self) -> None:
+        data, api = self.fetch(
+            make_portfolio({"h1": AAPL, "h2": BITCOIN}, max_assets=1), answers()
         )
+        self.assertEqual(len(api.requests), 2)
+        self.assertEqual(data["status"], "degraded")
+        self.assertIn("max_assets", data["warnings"][0])
+
+    def test_oversized_and_broken_responses_are_sanitized(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL}))
+        for outcome, message in (
+            (b"x" * (_module.MAX_BODY_BYTES + 1), "too large"),
+            (b"<html>", "request failed"),
+            (URLError(f"refused {KEY}"), "request failed"),
+            ({"success": False}, "reported an error"),
+            ({"success": True, "data": {}}, "invalid response"),
+        ):
+            api = FakeApi({("stock", "AAPL", "mentions"): outcome})
+            with patch(TRANSPORT, side_effect=api), self.assertRaisesRegex(AssetfeedError, message) as e:
+                _plugin.connector_query(CTX, "attention", {"portfolio": str(self.portfolio)})
+            self.assertNotIn(KEY, str(e.exception))
+
+    def test_redirects_are_refused(self) -> None:
+        with self.assertRaisesRegex(AssetfeedError, "redirect"):
+            _module._NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com")
+
+
+class OutputTests(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        data, _ = self.fetch(make_portfolio({"h1": AAPL}), answers())
+        self.data = data
+        self.save(data)
+
+    def test_renders_offline_without_a_key(self) -> None:
+        with patch.dict("os.environ", {"ASSETFEED_API_KEY": ""}):
+            payload, errors = self.render()
+        row = self.report()["holdings"][0]
+        self.assertEqual((row["mentions_total"], row["mentions_days"]), (70, 7))
+        self.assertEqual((row["index_value"], row["index_date"]), (56, day(2)))
+        self.assertEqual(row["period_end"], day(2))
+        self.assertEqual(payload["summary"], {"holdings": 1, "status": "ok", "ok": 1})
+        self.assertEqual(errors, "")
+        self.assertNotRegex(self.html(), r"(?i)real[- ]?time|\blive\b")
+
+    def test_unmapped_and_unfetched_holdings_are_listed(self) -> None:
+        self.write_portfolio(
+            make_portfolio({"h1": AAPL, "h2": BITCOIN}, [holding("h3", "<b>Fund</b>")])
+        )
+        self.render()
+        statuses = [row["status"] for row in self.report()["holdings"]]
+        self.assertEqual(statuses, ["ok", "not_fetched", "not_mapped"])
+        self.assertIn("&lt;b&gt;Fund&lt;/b&gt;", self.html())
+
+    def test_saved_evidence_is_validated_again(self) -> None:
+        self.data["assets"][0]["mentions"]["series"].append({"date": day(2), "value": 99})
+        self.save(self.data)
+        self.render()
+        row = self.report()["holdings"][0]
+        self.assertIsNone(row["mentions_total"])
+        self.assertIn("repeats", row["message"])
+
+    def test_unusable_evidence_keeps_the_previous_report(self) -> None:
+        self.render()
+        before = self.html()
+        for content in ("", "{}", "not json"):
+            self.evidence.write_text(content, encoding="utf-8")
+            with self.assertRaises(AssetfeedError):
+                self.render()
+        self.save({"status": "ok", "assets": [], "warnings": []})
+        with self.assertRaisesRegex(AssetfeedError, "no usable observations"):
+            self.render()
+        self.assertEqual(self.html(), before)
+
+    def test_refuses_targets_that_are_inputs(self) -> None:
+        fx = self.root / "fx_rates.jsonl"
+        fx.write_text("", encoding="utf-8")
+        for target in (self.portfolio, self.snapshots, self.evidence, fx,
+                       self.out / "assetfeed-attention.json"):
+            with self.assertRaises(AssetfeedError):
+                self.render(dashboard_path=str(target), source_inputs=[str(fx)])
+            self.assertFalse(self.out.exists())
+
+
+class CliTests(Base):
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def query(self, responses):
+        with patch(TRANSPORT, side_effect=FakeApi(responses)):
+            return self.cli(
+                "connector", "query", "--plugin", "assetfeed-attention",
+                "--plugins-dir", str(_PLUGINS), "--operation", "attention",
+                "--params", json.dumps({"portfolio": str(self.portfolio)}),
+            )
+
+    def viz(self, out, *extra):
+        return self.cli(
+            "viz", "--plugin", "assetfeed-attention", "--plugins-dir", str(_PLUGINS),
+            "--portfolio", str(self.portfolio), "--snapshots", str(self.snapshots),
+            "--out", str(out), *extra,
+        )
+
+    def test_fetch_then_render(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL}))
+        code, stdout, _ = self.query(answers())
+        self.assertEqual(code, 0)
+        self.evidence.write_text(stdout, encoding="utf-8")
+        target = self.out / "page.html"
+        code, _, err = self.viz(target)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Apple", target.read_text("utf-8"))
+
+    def test_failed_fetch_exits_with_an_error_and_prints_no_evidence(self) -> None:
+        self.write_portfolio(make_portfolio({"h1": AAPL}))
+        code, stdout, err = self.query({("stock", "AAPL", "mentions"): http_error(401)})
+        self.assertEqual((code, stdout), (1, ""))
+        self.assertIn("HTTP 401", err)
+
+    def test_out_cannot_replace_an_input_or_the_json_report(self) -> None:
+        data, _ = self.fetch(make_portfolio({"h1": AAPL}), answers())
+        self.save(data)
+        for target in (self.portfolio, self.snapshots, self.evidence,
+                       self.out / "assetfeed-attention.json"):
+            before = target.read_bytes() if target.exists() else None
+            code, _, err = self.viz(target)
+            self.assertEqual(code, 1, str(target))
+            self.assertIn("Visualize failed", err)
+            self.assertEqual(target.read_bytes() if target.exists() else None, before)
+            self.assertFalse(self.out.exists())
 
 
 class DocumentationTests(unittest.TestCase):
@@ -571,7 +445,7 @@ class DocumentationTests(unittest.TestCase):
         text = (_PLUGIN_DIR / "README.md").read_text("utf-8")
         self.assertIn(DOCS_URL, text)
         self.assertIn("ASSETFEED_API_KEY", text)
-        self.assertIsNone(re.search(r"real[- ]?time|\blive\b", text, re.I))
+        self.assertIsNone(re.search(r"real[- ]?time|\blive\b|\bplans?\b|credit|\bpric", text, re.I))
 
 
 if __name__ == "__main__":

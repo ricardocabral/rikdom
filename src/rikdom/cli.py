@@ -1072,6 +1072,10 @@ def cmd_viz(args: argparse.Namespace) -> int:
             report_options['fx_history'] = args.fx_history
     if report_options.get('policy') or getattr(args, '_benchmarks_dir_explicit', False):
         report_options['benchmarks_dir'] = getattr(args, 'benchmarks_dir', 'data/benchmarks')
+    if plugin_name == 'assetfeed-attention':
+        # viz copies the HTML to --out after rendering, so the plugin checks that
+        # path against the original inputs before it writes anything.
+        report_options.update(dashboard_path=args.out, source_inputs=[args.snapshots, args.fx_history])
     try:
         if plugin_name == 'quarto-portfolio-report':
             protect_report_inputs(
