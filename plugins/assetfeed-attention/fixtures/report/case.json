@@ -1,0 +1,6 @@
+{
+  "hook": "output",
+  "ignore_fields": [
+    "path"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "hook": "connector_query",
+  "operation": "attention",
+  "params": {"portfolio": "portfolio.json"},
+  "env": {"ASSETFEED_API_KEY": ""}
+}

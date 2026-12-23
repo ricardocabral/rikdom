@@ -1,0 +1,133 @@
+{
+  "contractVersion": "1.0",
+  "plugin": {
+    "name": "assetfeed-attention",
+    "version": "0.1.0",
+    "apiVersion": "1.1"
+  },
+  "operation": "attention",
+  "retrievedAt": "2026-12-22T09:00:00+00:00",
+  "data": {
+    "status": "degraded",
+    "window_days": 7,
+    "requests_sent": 4,
+    "assets": [
+      {
+        "class": "stock",
+        "identifier": "AAPL",
+        "name": "Apple",
+        "mentions": {
+          "series": [
+            {
+              "date": "2026-12-14",
+              "value": 10
+            },
+            {
+              "date": "2026-12-15",
+              "value": 12
+            },
+            {
+              "date": "2026-12-16",
+              "value": 9
+            },
+            {
+              "date": "2026-12-17",
+              "value": 11
+            },
+            {
+              "date": "2026-12-18",
+              "value": 14
+            },
+            {
+              "date": "2026-12-19",
+              "value": 8
+            },
+            {
+              "date": "2026-12-20",
+              "value": 13
+            }
+          ],
+          "gap": null
+        },
+        "index": {
+          "series": [
+            {
+              "date": "2026-12-14",
+              "value": 51
+            },
+            {
+              "date": "2026-12-15",
+              "value": 52
+            },
+            {
+              "date": "2026-12-16",
+              "value": 50
+            },
+            {
+              "date": "2026-12-17",
+              "value": 55
+            },
+            {
+              "date": "2026-12-18",
+              "value": 57
+            },
+            {
+              "date": "2026-12-19",
+              "value": 54
+            },
+            {
+              "date": "2026-12-20",
+              "value": 56
+            }
+          ],
+          "gap": null
+        }
+      },
+      {
+        "class": "crypto",
+        "identifier": "bitcoin",
+        "name": "Bitcoin",
+        "mentions": {
+          "series": [
+            {
+              "date": "2026-12-14",
+              "value": 1100
+            },
+            {
+              "date": "2026-12-15",
+              "value": 1184
+            },
+            {
+              "date": "2026-12-16",
+              "value": 1240
+            },
+            {
+              "date": "2026-12-17",
+              "value": 1175
+            },
+            {
+              "date": "2026-12-18",
+              "value": 990
+            },
+            {
+              "date": "2026-12-19",
+              "value": 940
+            },
+            {
+              "date": "2026-12-20",
+              "value": 1012
+            }
+          ],
+          "gap": null
+        },
+        "index": {
+          "series": [],
+          "gap": "HTTP 422: No sentiment index for this asset."
+        }
+      }
+    ],
+    "warnings": [
+      "1 series are missing; see the gap field of each asset."
+    ]
+  }
+}

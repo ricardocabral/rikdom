@@ -33,6 +33,7 @@ Canonical docs:
 
 ### External queries (`external/connector`)
 
+- [assetfeed-attention](assetfeed-attention/README.md) queries AssetFeed daily mentions and sentiment index for mapped holdings; needs your own API key.
 - [brapi](brapi/README.md) queries Brazilian market data through the BrAPI REST API.
 - [frankfurter](frankfurter/README.md) queries dated exchange rates from Frankfurter.
 - [pluggy](pluggy/README.md) acquires investment and bank account data from MeuPluggy.
@@ -48,6 +49,7 @@ Canonical docs:
 
 ### Reports (`output`)
 
+- [assetfeed-attention](assetfeed-attention/README.md) renders saved AssetFeed mentions and sentiment-index evidence per holding, offline.
 - [quarto-portfolio-report](quarto-portfolio-report/README.md) renders a portfolio report with Quarto.
 
 ### Storage mirrors (`state/storage`)
@@ -140,6 +142,6 @@ generic `income` stays outside those totals.
 | [wealthfolio_activity_csv](wealthfolio_activity_csv/README.md) | Explicit amount is net; quantity × price fallback has unknown basis | Generic income is not reclassified as dividends; attached tax/fee evidence is preserved. |
 | [wealthfolio_export_json](wealthfolio_export_json/README.md) | Explicit amount/net_amount is net; quantity × price fallback has unknown basis | Generic income is not reclassified as dividends; attached tax/fee evidence is preserved. |
 
-The other first-party plugins (`asset-types-br-catalog`, `brapi`,
+The other first-party plugins (`asset-types-br-catalog`, `assetfeed-attention`, `brapi`,
 `duckdb-storage`, `frankfurter`, `quarto-portfolio-report`) provide catalogs,
 external queries, storage or output. They do not import posted source income.

@@ -1,0 +1,24 @@
+{
+  "plugin": "assetfeed-attention",
+  "artifacts": [
+    {
+      "type": "html_dashboard",
+      "path": "x"
+    },
+    {
+      "type": "json",
+      "path": "x"
+    }
+  ],
+  "summary": {
+    "holdings": 3,
+    "status": "degraded",
+    "ok": 1,
+    "partial": 1,
+    "not_mapped": 1
+  },
+  "warnings": [
+    "1 series are missing; see the gap field of each asset.",
+    "1 holding(s) have incomplete AssetFeed data."
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "type": "AssetfeedError",
+  "message_contains": "Cannot read saved evidence"
+}
